@@ -1,4 +1,11 @@
 //! χ² gating on 3D position innovations and single-best assignment.
+//!
+//! ## Batch semantics
+//! [`SingleBestChi2Associator`] processes observations in **lexicographic `observation_id` order**
+//! and assigns **at most one observation per track** per `solve` call: once a track is claimed,
+//! later observations in the batch cannot attach to it (they become new tracks if nothing else
+//! gates). [`crate::FusionEngine::ingest`] currently passes a single observation per call, which
+//! is the primary supported path until MHT multi-hypothesis batching exists.
 
 use crate::contracts::{
     AssociationAssignment, AssociationContext, AssociationResult, ObservationEnvelope, StateVector,
@@ -6,6 +13,7 @@ use crate::contracts::{
 };
 use crate::frames::position_measurement_enu;
 use nalgebra::{SMatrix, SVector, Vector3};
+use std::collections::HashSet;
 
 /// Approximate χ²(3) gate threshold for common gate probabilities (no extra stats crate).
 #[must_use]
@@ -53,7 +61,7 @@ pub fn position_mahalanobis_squared(track: &TrackState, z: &Vector3<f64>, sigma_
     (s_inv * nu).dot(&nu)
 }
 
-/// Single-best χ² gate: each observation picks the gated track with smallest Mahalanobis² (lexicographic `track_id` tie-break).
+/// Single-best χ² gate with **unique track usage** within one batch (deterministic).
 #[derive(Debug, Clone)]
 pub struct SingleBestChi2Associator {
     pub sigma_meas_m: f64,
@@ -76,22 +84,33 @@ impl crate::AssociationSolver for SingleBestChi2Associator {
         observations: &[ObservationEnvelope],
         ctx: &AssociationContext,
     ) -> AssociationResult {
-        let mut assignments = Vec::with_capacity(observations.len());
         let decided_at = observations
             .last()
             .map(|o| o.observed_at)
             .unwrap_or(ctx.scan_time);
-        for obs in observations {
+
+        let mut order: Vec<usize> = (0..observations.len()).collect();
+        order.sort_by_key(|&i| observations[i].observation_id.as_str());
+
+        let mut claimed_tracks: HashSet<String> = HashSet::new();
+        let mut slot: Vec<Option<AssociationAssignment>> = vec![None; observations.len()];
+
+        for &i in &order {
+            let obs = &observations[i];
             let Some(z) = position_measurement_enu(obs) else {
-                assignments.push(AssociationAssignment {
+                slot[i] = Some(AssociationAssignment {
                     observation_id: obs.observation_id.clone(),
                     track_id: None,
                     is_new_track: true,
                 });
                 continue;
             };
+
             let mut best: Option<(f64, &TrackState)> = None;
             for t in tracks {
+                if claimed_tracks.contains(&t.track_id) {
+                    continue;
+                }
                 let m2 = position_mahalanobis_squared(t, &z, self.sigma_meas_m);
                 if m2 <= self.chi2_threshold {
                     let replace = match best {
@@ -106,19 +125,34 @@ impl crate::AssociationSolver for SingleBestChi2Associator {
                     }
                 }
             }
-            match best {
-                Some((_, t)) => assignments.push(AssociationAssignment {
-                    observation_id: obs.observation_id.clone(),
-                    track_id: Some(t.track_id.clone()),
-                    is_new_track: false,
-                }),
-                None => assignments.push(AssociationAssignment {
+
+            slot[i] = Some(match best {
+                Some((_, t)) => {
+                    claimed_tracks.insert(t.track_id.clone());
+                    AssociationAssignment {
+                        observation_id: obs.observation_id.clone(),
+                        track_id: Some(t.track_id.clone()),
+                        is_new_track: false,
+                    }
+                }
+                None => AssociationAssignment {
                     observation_id: obs.observation_id.clone(),
                     track_id: None,
                     is_new_track: true,
-                }),
-            }
+                },
+            });
         }
+
+        let assignments = slot
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| a.unwrap_or_else(|| AssociationAssignment {
+                observation_id: observations[i].observation_id.clone(),
+                track_id: None,
+                is_new_track: true,
+            }))
+            .collect();
+
         AssociationResult {
             decided_at,
             assignments,
@@ -211,5 +245,23 @@ mod tests {
         let res = solver.solve(&[t1, t2], std::slice::from_ref(&obs), &ctx);
         assert_eq!(res.assignments.len(), 1);
         assert_eq!(res.assignments[0].track_id.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn batch_second_obs_does_not_steal_same_track() {
+        let t1 = track_at([0.0, 0.0, 0.0], "only");
+        let o1 = obs_at("a", [1.0, 0.0, 0.0]);
+        let o2 = obs_at("b", [1.0, 0.0, 0.0]);
+        let solver = SingleBestChi2Associator::default();
+        let ctx = AssociationContext {
+            sector_id: "s".to_string(),
+            site_id: "site".to_string(),
+            scan_time: o1.observed_at,
+            config_snapshot_id: String::new(),
+        };
+        let res = solver.solve(&[t1], &[o1, o2], &ctx);
+        assert_eq!(res.assignments.len(), 2);
+        assert_eq!(res.assignments[0].track_id.as_deref(), Some("only"));
+        assert!(res.assignments[1].is_new_track);
     }
 }

@@ -34,12 +34,9 @@ pub fn eoir_spherical_to_enu(e: &EoirMeasurement) -> Option<Vector3<f64>> {
     Some(Vector3::new(east_m, north_m, up_m))
 }
 
-/// Resolve a Cartesian ENU position (metres) for association / filtering.
+/// ENU position from the measurement body only (no `position_hint_enu_m`).
 #[must_use]
-pub fn position_measurement_enu(obs: &ObservationEnvelope) -> Option<Vector3<f64>> {
-    if let Some(h) = obs.position_hint_enu_m {
-        return Some(Vector3::new(h[0], h[1], h[2]));
-    }
+pub fn position_from_measurement_body_enu(obs: &ObservationEnvelope) -> Option<Vector3<f64>> {
     match &obs.measurement {
         Measurement::Radar(r) => radar_spherical_to_enu(r),
         Measurement::Telemetry(t) => t
@@ -47,6 +44,25 @@ pub fn position_measurement_enu(obs: &ObservationEnvelope) -> Option<Vector3<f64
             .map(|p| Vector3::new(p[0], p[1], p[2])),
         Measurement::Eoir(e) => eoir_spherical_to_enu(e),
     }
+}
+
+/// Resolve a Cartesian ENU position (metres) for association / filtering.
+/// Adapter [`ObservationEnvelope::position_hint_enu_m`](crate::contracts::ObservationEnvelope::position_hint_enu_m) is preferred when present.
+#[must_use]
+pub fn position_measurement_enu(obs: &ObservationEnvelope) -> Option<Vector3<f64>> {
+    if let Some(h) = obs.position_hint_enu_m {
+        return Some(Vector3::new(h[0], h[1], h[2]));
+    }
+    position_from_measurement_body_enu(obs)
+}
+
+/// ENU fix for **sector routing**: measurement-derived position first, then adapter hint as fallback.
+#[must_use]
+pub fn routing_position_enu_m(obs: &ObservationEnvelope) -> Option<Vector3<f64>> {
+    position_from_measurement_body_enu(obs).or_else(|| {
+        obs.position_hint_enu_m
+            .map(|h| Vector3::new(h[0], h[1], h[2]))
+    })
 }
 
 #[must_use]

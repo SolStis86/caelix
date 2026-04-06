@@ -1,14 +1,18 @@
 //! Static sector routing using [`SectorGeometry`](crate::config::SectorGeometry).
+//!
+//! Routing uses [`crate::frames::routing_position_enu_m`]: **measurement-derived ENU first**
+//! (radar / EOIR / telemetry body), then `position_hint_enu_m` if the payload alone is insufficient.
 
 use crate::config::{EngineConfig, SectorDef, SectorGeometry};
 use crate::contracts::ObservationEnvelope;
+use crate::frames::routing_position_enu_m;
 use thiserror::Error;
 
 /// Failed to assign a sector (deterministic rules; no silent fallbacks when sectors exist).
 #[derive(Debug, Error, PartialEq, Eq, Clone)]
 pub enum RoutingError {
-    #[error("position_hint_enu_m is required when sectors are configured")]
-    NoPositionHint,
+    #[error("no ENU position for routing (need measurement-derived fix or position_hint_enu_m)")]
+    NoRoutablePosition,
     #[error("position lies outside all configured sectors")]
     OutsideAllSectors,
 }
@@ -40,7 +44,7 @@ fn matching_sectors<'a>(
 /// Resolve sector id for an observation.
 ///
 /// - No sectors configured → `"default"`.
-/// - Sectors configured → requires `position_hint_enu_m`; picks lexicographically first sector id among matches (deterministic tie-break).
+/// - Sectors configured → requires a routable ENU point ([`routing_position_enu_m`]); picks lexicographically first sector id among matches (deterministic tie-break).
 #[must_use]
 pub fn sector_for_observation(
     config: &EngineConfig,
@@ -49,11 +53,11 @@ pub fn sector_for_observation(
     if config.sectors.is_empty() {
         return Ok("default".to_string());
     }
-    let Some(hint) = obs.position_hint_enu_m else {
-        return Err(RoutingError::NoPositionHint);
+    let Some(p) = routing_position_enu_m(obs) else {
+        return Err(RoutingError::NoRoutablePosition);
     };
-    let east_m = hint[0];
-    let north_m = hint[1];
+    let east_m = p[0];
+    let north_m = p[1];
     let mut m = matching_sectors(east_m, north_m, &config.sectors);
     if m.is_empty() {
         return Err(RoutingError::OutsideAllSectors);
@@ -97,6 +101,8 @@ mod tests {
     }
 
     fn obs_at(e: f64, n: f64) -> ObservationEnvelope {
+        let horiz = (e * e + n * n).sqrt();
+        let azimuth_from_north = e.atan2(n);
         ObservationEnvelope {
             schema_version: "observation-envelope-v1.0".to_string(),
             observation_id: "o1".to_string(),
@@ -108,7 +114,9 @@ mod tests {
                 sensor_mount_id: "m".to_string(),
             },
             measurement: Measurement::Radar(RadarMeasurement {
-                azimuth_rad: Some(0.0),
+                range_m: Some(horiz),
+                azimuth_rad: Some(azimuth_from_north),
+                elevation_rad: Some(0.0),
                 ..Default::default()
             }),
             quality: Quality {
@@ -123,7 +131,7 @@ mod tests {
             classification_hypotheses: None,
             source_latency_ms: None,
             calibration_bundle_version: None,
-            position_hint_enu_m: Some([e, n, 0.0]),
+            position_hint_enu_m: None,
         }
     }
 
@@ -167,10 +175,34 @@ mod tests {
     }
 
     #[test]
-    fn no_hint_when_sectors_configured() {
+    fn no_routable_position_when_sectors_configured() {
         let c = cfg_one_sector();
         let mut o = obs_at(10.0, 10.0);
+        o.measurement = Measurement::Radar(RadarMeasurement {
+            ..Default::default()
+        });
         o.position_hint_enu_m = None;
-        assert_eq!(sector_for_observation(&c, &o), Err(RoutingError::NoPositionHint));
+        assert_eq!(
+            sector_for_observation(&c, &o),
+            Err(RoutingError::NoRoutablePosition)
+        );
+    }
+
+    #[test]
+    fn hint_fallback_when_measurement_sparse() {
+        let c = cfg_one_sector();
+        let mut o = obs_at(50.0, 50.0);
+        o.measurement = Measurement::Radar(RadarMeasurement {
+            range_m: Some(100.0),
+            ..Default::default()
+        });
+        o.position_hint_enu_m = None;
+        assert_eq!(
+            sector_for_observation(&c, &o),
+            Err(RoutingError::NoRoutablePosition)
+        );
+
+        o.position_hint_enu_m = Some([50.0, 50.0, 0.0]);
+        assert_eq!(sector_for_observation(&c, &o), Ok("north".to_string()));
     }
 }

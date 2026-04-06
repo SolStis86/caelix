@@ -201,7 +201,7 @@ impl FusionEngine {
     }
 
     fn required_confirm_hits(&self, obs: &ObservationEnvelope) -> u32 {
-        let trust = crate::policy::trust::combined_trust(&self.config, obs);
+        let trust = crate::policy::trust::effective_trust_heuristic(&self.config, obs);
         let lc = &self.config.lifecycle;
         lifecycle::required_hits_to_confirm(&lifecycle::ConfirmInputs {
             trust,
