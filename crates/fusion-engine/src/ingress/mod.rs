@@ -3,5 +3,5 @@
 pub mod routing;
 pub mod validation;
 
-pub use routing::sector_for_observation;
+pub use routing::{sector_for_observation, RoutingError};
 pub use validation::{validate_envelope, ValidationError};

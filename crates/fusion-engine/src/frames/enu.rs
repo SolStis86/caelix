@@ -1,7 +1,20 @@
-//! ENU fusion frame helpers (stubs).
+//! ENU fusion frame helpers.
 
-/// Placeholder for ENU reference point metadata.
-#[derive(Debug, Clone, Default)]
-pub struct EnuReference {
+use crate::config::schema::EnuOrigin;
+
+/// Site ENU tangent plane definition (from config).
+#[derive(Debug, Clone)]
+pub struct EnuSiteFrame {
     pub site_id: String,
+    pub origin: EnuOrigin,
+}
+
+impl EnuSiteFrame {
+    #[must_use]
+    pub fn new(site_id: impl Into<String>, origin: EnuOrigin) -> Self {
+        Self {
+            site_id: site_id.into(),
+            origin,
+        }
+    }
 }

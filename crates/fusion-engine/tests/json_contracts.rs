@@ -97,6 +97,7 @@ fn deterministic_ordering_same_time_different_ids() {
         classification_hypotheses: None,
         source_latency_ms: None,
         calibration_bundle_version: None,
+        position_hint_enu_m: None,
     };
     let mut c = a.clone();
     c.observation_id = "obs-a".to_string();

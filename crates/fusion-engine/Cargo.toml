@@ -1,10 +1,13 @@
 [package]
 name = "fusion-engine"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
+# Explicit metadata so this crate builds with `cargo check` / `cargo test` from this
+# directory alone (zip or submodule) without a parent workspace manifest.
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
 description = "Fusion and association engine (MVP scaffolding)"
 license = "MIT OR Apache-2.0"
+readme = "README.md"
 
 [dependencies]
 nalgebra = { version = "0.33", default-features = false, features = ["std"] }

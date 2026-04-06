@@ -4,4 +4,4 @@ pub mod metrics;
 pub mod traces;
 
 pub use metrics::FusionMetrics;
-pub use traces::FusionTrace;
+pub use traces::{DecisionRecord, DecisionTrace};

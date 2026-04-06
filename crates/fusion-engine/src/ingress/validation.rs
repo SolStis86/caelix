@@ -4,10 +4,11 @@ use crate::contracts::{
     EoirMeasurement, Measurement, ObservationEnvelope, Quality, RadarMeasurement, SensorModality,
     TelemetryMeasurement,
 };
+use std::f64::consts::PI;
 use thiserror::Error;
 
 /// Validation failure at the ingress boundary.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Error, PartialEq)]
 pub enum ValidationError {
     #[error("observation_id must be non-empty")]
     EmptyObservationId,
@@ -19,6 +20,8 @@ pub enum ValidationError {
     IngestedBeforeObserved,
     #[error("quality.score must be in [0, 1]")]
     QualityScoreOutOfRange,
+    #[error("trust_score must be in [0.0, 1.0] when present")]
+    TrustScoreOutOfRange,
     #[error("measurement kind does not match sensor_modality")]
     ModalityMeasurementMismatch,
     #[error("radar measurement has no range, angle, or range-rate fields")]
@@ -27,6 +30,24 @@ pub enum ValidationError {
     EoirMeasurementTooSparse,
     #[error("telemetry measurement has no position or lat/lon fields")]
     TelemetryMeasurementTooSparse,
+    #[error("unsupported observation schema_version: {0}")]
+    SchemaVersionUnsupported(String),
+    #[error("radar range_m must be non-negative when present")]
+    RadarRangeNegative,
+    #[error("radar azimuth_rad out of expected bounds [-π, π]")]
+    RadarAzimuthOutOfRange,
+    #[error("radar elevation_rad out of expected bounds [-π/2, π/2]")]
+    RadarElevationOutOfRange,
+    #[error("telemetry latitude_deg out of [-90, 90]")]
+    TelemetryLatitudeOutOfRange,
+    #[error("telemetry longitude_deg out of [-180, 180]")]
+    TelemetryLongitudeOutOfRange,
+    #[error("telemetry heading_deg out of [0, 360)")]
+    TelemetryHeadingOutOfRange,
+    #[error("eoir depth_estimate_m must be non-negative when present")]
+    EoirDepthNegative,
+    #[error("eoir bbox must satisfy x1<=x2 and y1<=y2 when present")]
+    EoirBboxInvalid,
 }
 
 /// Validate structural and sparse-payload rules for an [`ObservationEnvelope`].
@@ -43,10 +64,28 @@ pub fn validate_envelope(obs: &ObservationEnvelope) -> Result<(), ValidationErro
     if obs.ingested_at < obs.observed_at {
         return Err(ValidationError::IngestedBeforeObserved);
     }
+    validate_schema_version(&obs.schema_version)?;
     validate_quality(&obs.quality)?;
+    if let Some(t) = obs.trust_score {
+        if !(0.0..=1.0).contains(&t) {
+            return Err(ValidationError::TrustScoreOutOfRange);
+        }
+    }
     modality_matches_measurement(obs.sensor_modality, &obs.measurement)?;
     validate_measurement_sparse(&obs.measurement)?;
+    validate_measurement_physics(&obs.measurement)?;
     Ok(())
+}
+
+fn validate_schema_version(s: &str) -> Result<(), ValidationError> {
+    let t = s.trim();
+    if t.starts_with("observation-envelope-v1.") {
+        return Ok(());
+    }
+    if t == "observation-envelope-v1.0" {
+        return Ok(());
+    }
+    Err(ValidationError::SchemaVersionUnsupported(s.to_string()))
 }
 
 fn validate_quality(q: &Quality) -> Result<(), ValidationError> {
@@ -81,6 +120,14 @@ fn validate_measurement_sparse(m: &Measurement) -> Result<(), ValidationError> {
     }
 }
 
+fn validate_measurement_physics(m: &Measurement) -> Result<(), ValidationError> {
+    match m {
+        Measurement::Radar(r) => validate_radar_physics(r),
+        Measurement::Eoir(e) => validate_eoir_physics(e),
+        Measurement::Telemetry(t) => validate_telemetry_physics(t),
+    }
+}
+
 fn validate_radar_sparse(r: &RadarMeasurement) -> Result<(), ValidationError> {
     let has = r.range_m.is_some()
         || r.azimuth_rad.is_some()
@@ -91,6 +138,25 @@ fn validate_radar_sparse(r: &RadarMeasurement) -> Result<(), ValidationError> {
     } else {
         Err(ValidationError::RadarMeasurementTooSparse)
     }
+}
+
+fn validate_radar_physics(r: &RadarMeasurement) -> Result<(), ValidationError> {
+    if let Some(d) = r.range_m {
+        if d < 0.0 {
+            return Err(ValidationError::RadarRangeNegative);
+        }
+    }
+    if let Some(a) = r.azimuth_rad {
+        if !(-PI..=PI).contains(&a) {
+            return Err(ValidationError::RadarAzimuthOutOfRange);
+        }
+    }
+    if let Some(e) = r.elevation_rad {
+        if !(-PI / 2.0..=PI / 2.0).contains(&e) {
+            return Err(ValidationError::RadarElevationOutOfRange);
+        }
+    }
+    Ok(())
 }
 
 fn validate_eoir_sparse(e: &EoirMeasurement) -> Result<(), ValidationError> {
@@ -105,6 +171,24 @@ fn validate_eoir_sparse(e: &EoirMeasurement) -> Result<(), ValidationError> {
     }
 }
 
+fn validate_eoir_physics(e: &EoirMeasurement) -> Result<(), ValidationError> {
+    if let Some(d) = e.depth_estimate_m {
+        if d < 0.0 {
+            return Err(ValidationError::EoirDepthNegative);
+        }
+    }
+    if let Some(b) = e.bbox {
+        let x1 = b[0];
+        let y1 = b[1];
+        let x2 = b[2];
+        let y2 = b[3];
+        if x1 > x2 || y1 > y2 {
+            return Err(ValidationError::EoirBboxInvalid);
+        }
+    }
+    Ok(())
+}
+
 fn validate_telemetry_sparse(t: &TelemetryMeasurement) -> Result<(), ValidationError> {
     let has = t.latitude_deg.is_some() && t.longitude_deg.is_some() || t.position_enu_m.is_some();
     if has {
@@ -112,6 +196,25 @@ fn validate_telemetry_sparse(t: &TelemetryMeasurement) -> Result<(), ValidationE
     } else {
         Err(ValidationError::TelemetryMeasurementTooSparse)
     }
+}
+
+fn validate_telemetry_physics(t: &TelemetryMeasurement) -> Result<(), ValidationError> {
+    if let Some(lat) = t.latitude_deg {
+        if !(-90.0..=90.0).contains(&lat) {
+            return Err(ValidationError::TelemetryLatitudeOutOfRange);
+        }
+    }
+    if let Some(lon) = t.longitude_deg {
+        if !(-180.0..=180.0).contains(&lon) {
+            return Err(ValidationError::TelemetryLongitudeOutOfRange);
+        }
+    }
+    if let Some(h) = t.heading_deg {
+        if !(0.0..360.0).contains(&h) {
+            return Err(ValidationError::TelemetryHeadingOutOfRange);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -147,6 +250,7 @@ mod tests {
             classification_hypotheses: None,
             source_latency_ms: None,
             calibration_bundle_version: None,
+            position_hint_enu_m: None,
         }
     }
 
@@ -162,6 +266,30 @@ mod tests {
         assert_eq!(
             validate_envelope(&o),
             Err(ValidationError::EmptyObservationId)
+        );
+    }
+
+    #[test]
+    fn bad_schema_version() {
+        let mut o = minimal_radar_envelope("z");
+        o.schema_version = "observation-envelope-v99.0".to_string();
+        assert!(matches!(
+            validate_envelope(&o),
+            Err(ValidationError::SchemaVersionUnsupported(_))
+        ));
+    }
+
+    #[test]
+    fn negative_radar_range() {
+        let mut o = minimal_radar_envelope("r");
+        o.measurement = Measurement::Radar(RadarMeasurement {
+            range_m: Some(-1.0),
+            azimuth_rad: Some(0.0),
+            ..Default::default()
+        });
+        assert_eq!(
+            validate_envelope(&o),
+            Err(ValidationError::RadarRangeNegative)
         );
     }
 }
