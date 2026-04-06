@@ -1,5 +1,6 @@
 //! Egress contract: [`WorldSnapshot`].
 
+use super::track_lifecycle::TrackLifecycleState;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -8,10 +9,13 @@ use time::OffsetDateTime;
 #[serde(rename_all = "camelCase")]
 pub struct CanonicalTrackSummary {
     pub canonical_track_id: String,
-    pub lifecycle_state: String,
+    pub lifecycle_state: TrackLifecycleState,
     pub confidence: f32,
     #[serde(default)]
     pub local_track_ids: Vec<String>,
+    /// Merge/split parents for replay (optional).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lineage_parent_ids: Option<Vec<String>>,
 }
 
 /// Full world snapshot for operators and replay checkpoints.

@@ -1,6 +1,14 @@
-//! Configuration domain sketches (JSON-serializable).
+//! Configuration domain (JSON-serializable).
 
+use crate::contracts::{ReviewMode, SensorModality};
 use serde::{Deserialize, Serialize};
+
+/// Supported fusion coordinate frame kinds for the site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum FusionFrameKind {
+    Enu,
+}
 
 /// ENU reference origin for fusion frame.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -15,7 +23,7 @@ pub struct EnuOrigin {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FusionFrame {
-    pub kind: String,
+    pub kind: FusionFrameKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<EnuOrigin>,
 }
@@ -28,20 +36,33 @@ pub struct SiteConfig {
     pub fusion_frame: FusionFrame,
 }
 
-/// Static spatial sector definition (bounds TBD in later phases).
+/// MVP sector geometry: axis-aligned box in site ENU (east/north metres; up ignored).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum SectorGeometry {
+    #[serde(rename = "enuAxisAlignedBox", rename_all = "camelCase")]
+    EnuAxisAlignedBox {
+        min_east_m: f64,
+        min_north_m: f64,
+        max_east_m: f64,
+        max_north_m: f64,
+    },
+}
+
+/// Static spatial sector definition.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SectorDef {
     pub id: String,
-    #[serde(default)]
-    pub bounds: serde_json::Value,
+    pub geometry: SectorGeometry,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SensorConfig {
     pub id: String,
-    pub modality: String,
+    #[serde(default)]
+    pub modality: SensorModality,
     #[serde(default)]
     pub baseline_trust_score: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,6 +99,12 @@ pub struct LifecycleConfig {
     pub confirm_obs_count: u32,
     #[serde(default = "default_coast_s")]
     pub coasting_timeout_s: f64,
+    /// When combined trust is **≥** this threshold (and threshold ≤ 1.0), use `fast_confirm_obs_count` instead of `confirm_obs_count`.
+    /// Values **> 1.0** disable the fast path.
+    #[serde(default = "default_fast_confirm_trust_threshold")]
+    pub fast_confirm_trust_threshold: f32,
+    #[serde(default = "default_fast_confirm_obs_count")]
+    pub fast_confirm_obs_count: u32,
 }
 
 fn default_confirm_obs_count() -> u32 {
@@ -86,6 +113,14 @@ fn default_confirm_obs_count() -> u32 {
 
 fn default_coast_s() -> f64 {
     15.0
+}
+
+fn default_fast_confirm_trust_threshold() -> f32 {
+    1.01
+}
+
+fn default_fast_confirm_obs_count() -> u32 {
+    1
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,11 +134,29 @@ fn default_correlation_cadence_ms() -> u64 {
     500
 }
 
+/// How to treat measurements that arrive late relative to the track timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum OosmMode {
+    /// Buffer and deterministically replay inside `replay_window_s`.
+    #[default]
+    #[serde(rename = "bufferedReplay")]
+    BufferedReplay,
+    /// Accept a single approximate update when outside the replay window.
+    #[serde(rename = "approximate")]
+    Approximate,
+    /// Drop late measurements but retain an evidence record for diagnostics.
+    #[serde(rename = "discardWithEvidence")]
+    DiscardWithEvidence,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OosmConfig {
     #[serde(default = "default_oosm_replay_s")]
     pub replay_window_s: f64,
+    #[serde(default)]
+    pub mode: OosmMode,
 }
 
 fn default_oosm_replay_s() -> f64 {
@@ -113,12 +166,8 @@ fn default_oosm_replay_s() -> f64 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OperatorReviewConfig {
-    #[serde(default = "default_review_mode")]
-    pub default_mode: String,
-}
-
-fn default_review_mode() -> String {
-    "optional".to_string()
+    #[serde(default)]
+    pub default_mode: ReviewMode,
 }
 
 /// Top-level engine configuration (Phase 0 JSON bundle).
@@ -163,6 +212,8 @@ impl Default for LifecycleConfig {
         Self {
             confirm_obs_count: default_confirm_obs_count(),
             coasting_timeout_s: default_coast_s(),
+            fast_confirm_trust_threshold: default_fast_confirm_trust_threshold(),
+            fast_confirm_obs_count: default_fast_confirm_obs_count(),
         }
     }
 }
@@ -179,6 +230,7 @@ impl Default for OosmConfig {
     fn default() -> Self {
         Self {
             replay_window_s: default_oosm_replay_s(),
+            mode: OosmMode::default(),
         }
     }
 }
@@ -186,7 +238,7 @@ impl Default for OosmConfig {
 impl Default for OperatorReviewConfig {
     fn default() -> Self {
         Self {
-            default_mode: default_review_mode(),
+            default_mode: ReviewMode::default(),
         }
     }
 }
@@ -198,8 +250,12 @@ impl Default for EngineConfig {
             site: SiteConfig {
                 id: "site-01".to_string(),
                 fusion_frame: FusionFrame {
-                    kind: "ENU".to_string(),
-                    origin: None,
+                    kind: FusionFrameKind::Enu,
+                    origin: Some(EnuOrigin {
+                        lat_deg: 0.0,
+                        lon_deg: 0.0,
+                        alt_m: 0.0,
+                    }),
                 },
             },
             sectors: vec![],

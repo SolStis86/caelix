@@ -1,14 +1,17 @@
 //! Ingress contract: [`ObservationEnvelope`] and related types.
 //!
 //! Field naming follows JSON `camelCase` per the fusion-engine data contracts doc.
+//! Use `metadata` for loose adapter annotations; use `extensions` for typed blocks.
 
+use super::extensions::ObservationExtension;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 /// Sensor modality for routing and measurement-model selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SensorModality {
+    #[default]
     Radar,
     Eoir,
     #[serde(rename = "adsb", alias = "telemetry")]
@@ -25,6 +28,23 @@ pub enum FrameRef {
     SensorLocal {
         #[serde(rename = "sensorMountId")]
         sensor_mount_id: String,
+    },
+    #[serde(rename = "enu")]
+    Enu {
+        #[serde(rename = "siteId")]
+        site_id: String,
+    },
+    #[serde(rename = "wgs84")]
+    Wgs84 {
+        latitude_deg: f64,
+        longitude_deg: f64,
+        altitude_m: f64,
+    },
+    #[serde(rename = "ecef")]
+    Ecef {
+        x_m: f64,
+        y_m: f64,
+        z_m: f64,
     },
 }
 
@@ -110,13 +130,16 @@ pub struct ObservationEnvelope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub extensions: Vec<serde_json::Value>,
+    pub extensions: Vec<ObservationExtension>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub classification_hypotheses: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_latency_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calibration_bundle_version: Option<String>,
+    /// Optional east/north/up hint in site ENU (metres) for static sector routing when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_hint_enu_m: Option<[f64; 3]>,
 }
 
 fn default_schema_version() -> String {
