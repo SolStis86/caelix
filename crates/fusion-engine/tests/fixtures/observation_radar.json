@@ -1,0 +1,28 @@
+{
+  "observationId": "obs-123",
+  "sensorId": "radar-alpha",
+  "sensorModality": "radar",
+  "observedAt": "2026-04-05T21:00:00Z",
+  "ingestedAt": "2026-04-05T21:00:01Z",
+  "frameRef": {
+    "kind": "sensor_local",
+    "sensorMountId": "mount-01"
+  },
+  "entityHint": "drone",
+  "trustScore": 0.94,
+  "quality": {
+    "score": 0.88,
+    "degraded": false
+  },
+  "measurement": {
+    "kind": "radar",
+    "rangeM": 12450.3,
+    "azimuthRad": 0.43,
+    "elevationRad": 0.06,
+    "rangeRateMps": -32.0
+  },
+  "metadata": {
+    "weatherBand": "light-rain"
+  },
+  "extensions": []
+}

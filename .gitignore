@@ -1,0 +1,37 @@
+# Cargo / Rust — build artifacts (any crate or nested `cargo` cwd)
+debug/
+target/
+
+# rustfmt backups
+**/*.rs.bk
+
+# MSVC (Windows) Rust debug symbols
+*.pdb
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors / IDEs — use `git add -f` or `!` rules if you commit shared snippets
+.idea/
+.vscode/
+.vim/
+*.swp
+*.swo
+*~
+
+# Local env and secrets (if introduced later)
+.env
+.env.*
+!.env.example
+
+# Merge / patch debris
+*.orig
+*.rej
+
+# Coverage outputs (if you add llvm-cov / tarpaulin / grcov later)
+*.profraw
+*.profdata
+lcov.info
+coverage/
+tarpaulin-report.html
